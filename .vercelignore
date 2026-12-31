@@ -6,3 +6,5 @@ __pycache__
 docs
 test_*.py
 smoke.mjs
+long-trip.mjs
+mobile-check.mjs

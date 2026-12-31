@@ -469,3 +469,77 @@ summary {
     font-size: 10px;
   }
 }
+.map {
+  min-width: 0;
+  overflow: hidden;
+}
+.map-surface {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.retry-map {
+  position: absolute;
+  z-index: 501;
+  left: 14px;
+  top: 70px;
+  font-size: 12px;
+  background: #fff4dd;
+  color: #703b00;
+  padding: 9px;
+  border-radius: 8px;
+}
+.trip-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.trip-fields input {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.field-note {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #53647a;
+  margin-top: 8px;
+}
+.layer-switch span {
+  text-align: right;
+}
+@media (max-width: 540px) {
+  .trip-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  form input,
+  .search input {
+    font-size: 16px;
+  }
+  .trip-fields input[type="datetime-local"] {
+    appearance: none;
+    -webkit-appearance: none;
+    text-align: left;
+  }
+  .trip-fields input::-webkit-date-and-time-value {
+    text-align: left;
+  }
+  .stats {
+    flex-wrap: wrap;
+  }
+  .stats .ml-auto {
+    white-space: nowrap;
+  }
+}
+@media (max-width: 360px) {
+  .stats .ml-auto {
+    width: 100%;
+  }
+  .legend {
+    padding: 10px;
+  }
+  .route-tabs span {
+    font-size: 9px;
+  }
+}

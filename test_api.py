@@ -127,3 +127,40 @@ class ApiTests(unittest.TestCase):
             result = server.forecasts(coords, self.start.date(), self.start.date())
             self.assertEqual(fetch.call_count, 2)
             self.assertEqual(result[coords[-1]]["test"], (10, 0.1, 0))
+
+    def test_load_limit(self):
+        self.assertEqual(self.submit(load=999999).status_code, 400)
+        with (
+            patch.object(server, "roads", return_value=[self.road()]),
+            patch.object(server, "forecasts", side_effect=self.forecast),
+        ):
+            self.assertEqual(self.submit(load=80000).status_code, 200)
+
+    def test_city_relevance(self):
+        data = [
+            dict(name=name, country_code=country, latitude=1, longitude=2)
+            for name, country in [
+                ("Willard", "US"),
+                ("Chicago", "MX"),
+                ("Chicago Ridge", "US"),
+                ("Chicago", "US"),
+            ]
+        ]
+        with patch.object(server, "fetch", return_value={"results": data}):
+            self.assertEqual(
+                [p["name"] for p in self.client.get("/api/places?q=Chicago").json()],
+                ["Chicago, US", "Chicago, MX", "Chicago Ridge, US"],
+            )
+
+    def test_long_trip_suggests_spacing_without_fetching_weather(self):
+        road = self.road()
+        road["legs"][0]["annotation"]["distance"] = [2000 * MILE] * 2
+        road["geometry"]["coordinates"] = [[-120, 40], [-90, 40], [-70, 40]]
+        with (
+            patch.object(server, "roads", return_value=[road]),
+            patch.object(server, "forecasts") as weather,
+        ):
+            result = self.submit(spacing=10)
+            self.assertEqual(result.status_code, 400)
+            self.assertEqual(result.json()["suggested_spacing"], 25)
+            weather.assert_not_called()

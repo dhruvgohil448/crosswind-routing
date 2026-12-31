@@ -1,8 +1,10 @@
 # Crosswind
 
-[Open the live planner](https://spotterlabs-six.vercel.app) · [Walkthrough outline](docs/walkthrough.md) · [Mobile view](docs/mobile.png)
+[Open the live planner](https://spotterlabs-six.vercel.app) · [8:30 Loom script](docs/walkthrough.md) · [Mobile view](docs/mobile.png)
 
-Compare weather exposure on three driving routes. Start with Chicago to St. Louis, select a route and click a checkpoint to inspect its arrival forecast. Turn on Weather heatmap to explore the next 48 hours from departure. Times use the browser's time zone.
+Compare weather exposure on three driving routes. Start with Chicago to St. Louis, select a route and click a checkpoint to inspect its arrival forecast. Turn on Weather heatmap to explore the next 48 hours from departure. Departure, checkpoint ETAs and forecast times all use the device time zone shown under the form. City search prioritizes exact matches, with US results first for unqualified names.
+
+For a longer demo, try New York to Los Angeles at 25 miles. Conditions change. The controlled weather test in test_api.py demonstrates load-dependent risk even when all live options are Low.
 
 ![Desktop planner](docs/planner.png)
 
@@ -50,7 +52,16 @@ In a second terminal run `npm run dev`. Open the Vite URL. Vite forwards /api to
 
 At 35 to under 45 mph, loads above 40,000 lb raise wind risk to Severe. At 45 to under 55 mph, loads above 30,000 lb raise it to No Travel. Shared precipitation boundaries use the higher category. Each interval takes the worse endpoint risk. Average risk weights scores by interval miles, including the shorter final interval.
 
-Exclude any No Travel route. If none remain, warn without recommending. Minimize Severe miles, then High miles, then average risk, then travel time. The first route wins exact ties.
+**Eligibility is an additional design choice.** The assessment lists four ranking criteria. Before applying them, Crosswind excludes routes with any No Travel checkpoint. If none remain, the driver sees a warning and no recommendation.
+
+**Ranking follows the assessment order.** Minimize Severe miles, then High miles, then average risk, then travel time. The first route wins exact ties.
+
+## Input and display limits
+
+- Load must be a whole number between 0 and 80,000 lb. The upper bound is an application guardrail for this demo. It does not establish a legal cargo allowance or validate vehicle weight.
+- If a trip needs more than 360 distinct forecast coordinates, the API suggests the smallest supported wider interval that fits. The driver can accept it with one click. No spacing change happens silently.
+- Corridor shading follows the roads between sampled checkpoints. Each segment uses the higher endpoint risk or wind at the chosen hour. The blur is visual. There is no independent weather grid away from the roads.
+- The backend samples the full OSRM geometry and computes arrival times and exposure before simplifying the display line with Douglas–Peucker at roughly 30 metres tolerance. Checkpoint coordinates stay intact. If tiles fail, the route overlays can still render and the driver can retry the basemap.
 
 ## Verification
 
@@ -70,7 +81,15 @@ The browser check uses the live site by default and saves desktop and mobile scr
 | Denver to Salt Lake City | 50 mi | Check alternative generation through a mountainous corridor and verify the last partial interval. |
 
 The suite also checks the same-city warning, then simulates an upstream failure and an all-blocked response. The Django tests supply known wind changes over time to exercise the full request and scoring flow without depending on today's weather.
- Set BASE_URL to target a local server. Public service availability can affect this check.
+Set BASE_URL to target a local server. Public service availability can affect this check.
+
+For desktop Chrome for Testing, mobile WebKit viewport checks, tile outage recovery and long-trip validation, run the following from the project root. The browser tests use external providers and require a network connection.
+
+```sh
+npx playwright install chromium webkit
+node mobile-check.mjs
+node long-trip.mjs
+```
 
 ## Deployment and limits
 

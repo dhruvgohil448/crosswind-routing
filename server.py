@@ -27,7 +27,7 @@ from rest_framework import serializers as s
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from whitenoise import WhiteNoise
-from engine import sample, risk, summarize, recommend
+from engine import sample, risk, summarize, recommend, simplify_display
 
 
 class Place(s.Serializer):
@@ -40,7 +40,7 @@ class Trip(s.Serializer):
     destination = Place()
     departure = s.DateTimeField(default_timezone=timezone.utc)
     spacing = s.ChoiceField(choices=[10, 25, 50])
-    load = s.IntegerField(min_value=0, max_value=1000000)
+    load = s.IntegerField(min_value=0, max_value=80000)
 
 
 def fetch(url, **params):
@@ -56,6 +56,21 @@ def places(request):
         return Response([])
     try:
         data = fetch("https://geocoding-api.open-meteo.com/v1/search", name=q, count=8)
+        results = data.get("results", [])
+
+        def normalize(name):
+            return name.casefold().replace(".", "").strip()
+
+        city = normalize(q.split(",")[0])
+        matches = [x for x in results if normalize(x["name"]).startswith(city)]
+        ranked = sorted(
+            matches or results,
+            key=lambda x: (
+                normalize(x["name"]) != city,
+                x.get("country_code") != "US" if "," not in q else False,
+                -x.get("population", 0),
+            ),
+        )
         return Response(
             [
                 dict(
@@ -65,7 +80,7 @@ def places(request):
                     lat=x["latitude"],
                     lng=x["longitude"],
                 )
-                for x in data.get("results", [])
+                for x in ranked
             ]
         )
     except (requests.RequestException, KeyError):
@@ -161,13 +176,22 @@ def forecasts(coords, start, end):
     return values
 
 
+class SpacingError(ValueError):
+    def __init__(self, spacing):
+        self.spacing = spacing
+        super().__init__(
+            f"This trip exceeds 360 forecast locations. Try {spacing}-mile checkpoints."
+        )
+
+
 def plan(origin, destination, departure, spacing, load):
     now = datetime.now(timezone.utc)
     if not now - timedelta(minutes=30) <= departure <= now + timedelta(days=4):
         raise ValueError("Choose a departure within the next four days.")
     if origin == destination:
         raise ValueError("Choose different cities for origin and destination.")
-    routes = [sample(r, spacing, departure) for r in roads(origin, destination)]
+    options = roads(origin, destination)
+    routes = [sample(r, spacing, departure) for r in options]
     duration = max(48, max(r["hours"] for r in routes))
     end = departure + timedelta(hours=duration + 1)
     if end.date() > (now + timedelta(days=6)).date():
@@ -180,7 +204,22 @@ def plan(origin, destination, departure, spacing, load):
 
     coords = dict.fromkeys(coord(p) for r in routes for p in r["points"])
     if len(coords) > 360:
-        raise ValueError("Choose wider checkpoint spacing for this trip.")
+        for wider in (25, 50):
+            if (
+                wider > spacing
+                and len(
+                    {
+                        coord(p)
+                        for road in options
+                        for p in sample(road, wider, departure)["points"]
+                    }
+                )
+                <= 360
+            ):
+                raise SpacingError(wider)
+        raise ValueError(
+            "This trip exceeds the forecast limit even at 50 miles. Try a shorter trip."
+        )
     key = "weather:" + str(hash((tuple(coords), departure.date(), end.date())))
     weather = cache.get(key)
     if not weather:
@@ -204,11 +243,7 @@ def plan(origin, destination, departure, spacing, load):
                 winds=[series[t][0] for t in timeline],
             )
         summarize(r)
-        stride = max(1, len(r["line"]) // 2000)
-        for p in r["points"]:
-            # First retained road vertex at or after this interpolated checkpoint.
-            p["vertex"] = (p["vertex"] + stride - 1) // stride
-        r["line"] = r["line"][:-1:stride] + r["line"][-1:]
+        simplify_display(r)
     return dict(routes=routes, best=recommend(routes))
 
 
@@ -216,6 +251,10 @@ def plan(origin, destination, departure, spacing, load):
 def analyze(request):
     trip = Trip(data=request.data)
     if not trip.is_valid():
+        if "load" in trip.errors:
+            return Response(
+                {"error": "Enter a whole load between 0 and 80,000 lb."}, status=400
+            )
         return Response(
             {"error": "Check the cities, departure, spacing and load."}, status=400
         )
@@ -226,6 +265,8 @@ def analyze(request):
             {"error": "A route or forecast provider did not respond. Please retry."},
             status=502,
         )
+    except SpacingError as e:
+        return Response({"error": str(e), "suggested_spacing": e.spacing}, status=400)
     except ValueError as e:
         return Response({"error": str(e)}, status=400)
     except (KeyError, TypeError):

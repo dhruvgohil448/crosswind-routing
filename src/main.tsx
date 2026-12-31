@@ -215,7 +215,12 @@ function MapView({
   const [wind, setWind] = useState(false);
   const [heat, toggle] = useState(false),
     [hour, slide] = useState(0);
+  const tiles = useRef<L.TileLayer | null>(null);
+  const [tileError, tileStatus] = useState(false);
   function fit() {
+    const m = map.current;
+    if (!m || !el.current?.clientWidth || !el.current.clientHeight) return;
+    m.invalidateSize({ animate: false, pan: false });
     if (data)
       map.current?.fitBounds(
         L.latLngBounds(data.routes.flatMap((r) => r.line)),
@@ -234,15 +239,27 @@ function MapView({
     }).setView([40.2, -89], 7);
     map.current = m;
     m.createPane("forecast").classList.add("corridor");
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution:
-        '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
-      maxZoom: 19,
-    }).addTo(m);
+    const layer = L.tileLayer(
+      "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      {
+        attribution:
+          '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+        maxZoom: 19,
+      },
+    ).addTo(m);
+    tiles.current = layer;
+    layer.on("tileerror", () => tileStatus(true));
+    layer.on("load", () =>
+      tileStatus(
+        !layer.getContainer()?.querySelector("img.leaflet-tile-loaded"),
+      ),
+    );
     L.control.zoom({ position: "topright" }).addTo(m);
 
     return () => {
       m.remove();
+      map.current = null;
+      tiles.current = null;
     };
   }, []);
   useEffect(() => {
@@ -250,13 +267,22 @@ function MapView({
     slide(0);
   }, [data]);
   useEffect(() => {
-    const observer = new ResizeObserver(() => {
-      map.current?.invalidateSize({ animate: false });
-      fit();
-    });
+    let frame = 0;
+    function refresh() {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    }
+    const observer = new ResizeObserver(refresh);
     observer.observe(el.current!);
-    fit();
-    return () => observer.disconnect();
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    refresh();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      window.removeEventListener("pageshow", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [heat, data, wind]);
   useEffect(() => {
     if (!data) return;
@@ -368,7 +394,20 @@ function MapView({
   }, [heat, data, hour, wind, selected]);
   return (
     <section className="map">
-      <div ref={el} className="absolute inset-0" />
+      <div ref={el} className="map-surface" />
+      {tileError && (
+        <button
+          type="button"
+          className="retry-map"
+          onClick={() => {
+            tileStatus(false);
+            tiles.current?.redraw();
+            fit();
+          }}
+        >
+          Map tiles unavailable · Retry
+        </button>
+      )}
       <div className="tools">
         <button
           disabled={!data}
@@ -378,7 +417,14 @@ function MapView({
           <Layers size={17} />
           Weather heatmap
         </button>
-        <button disabled={!data} onClick={fit} aria-label="Fit routes">
+        <button
+          disabled={!data}
+          onClick={() => {
+            fit();
+            if (tileError) tiles.current?.redraw();
+          }}
+          aria-label="Fit routes"
+        >
           <LocateFixed size={18} />
         </button>
       </div>
@@ -438,7 +484,7 @@ function MapView({
                       ...data.routes[selected].points.map((p) => p.winds[hour]),
                     ) +
                     " mph"
-                  : "Dots show arrival risk"}
+                  : "Segments at slider time · Dots at ETA"}
               </span>
             </div>
             {wind && (
@@ -470,17 +516,21 @@ function App() {
     [busy, working] = useState(false),
     [error, warn] = useState(""),
     [selected, select] = useState(0);
-  const trip = JSON.stringify({
-    origin: a,
-    destination: b,
-    departure: start,
-    load,
-    spacing,
-  });
+  const [suggestion, suggest] = useState<number | null>(null);
+  const tripKey = (interval: number) =>
+    JSON.stringify({
+      origin: a,
+      destination: b,
+      departure: start,
+      load,
+      spacing: interval,
+    });
+  const trip = tripKey(spacing);
   useEffect(() => {
     warn("");
+    suggest(null);
   }, [trip]);
-  async function run() {
+  async function run(interval = spacing) {
     if (busy) return;
     if (a.lat === b.lat && a.lng === b.lng) {
       warn("Choose different cities for origin and destination.");
@@ -491,6 +541,7 @@ function App() {
       return;
     }
     working(true);
+    suggest(null);
     warn("");
     try {
       const res = await fetch("/api/plan", {
@@ -501,14 +552,21 @@ function App() {
           destination: b,
           departure: new Date(start).toISOString(),
           load,
-          spacing,
+          spacing: interval,
         }),
         signal: AbortSignal.timeout(55000),
       });
       const x = await res.json();
-      if (!res.ok) throw Error(x.error || "Please retry.");
+      if (!res.ok) {
+        suggest(x.suggested_spacing ?? null);
+        throw Error(x.error || "Please retry.");
+      }
       select(x.best ?? 0);
-      set({ ...x, start, trip });
+      set({
+        ...x,
+        start,
+        trip: tripKey(interval),
+      });
     } catch (e) {
       set(undefined);
       select(0);
@@ -563,14 +621,9 @@ function App() {
                 <ArrowDownUp size={16} />
               </button>
             </div>
-            <div className="grid grid-cols-[1.65fr_1fr] gap-3">
+            <div className="trip-fields">
               <label>
-                Departure ·{" "}
-                {Intl.DateTimeFormat()
-                  .resolvedOptions()
-                  .timeZone.split("/")
-                  .pop()
-                  ?.replaceAll("_", " ")}
+                Departure
                 <input
                   type="datetime-local"
                   required
@@ -584,11 +637,18 @@ function App() {
                   type="number"
                   required
                   min="0"
-                  max="1000000"
+                  max="80000"
                   value={load}
                   onChange={(e) => W(e.target.value)}
                 />
               </label>
+            </div>
+            <div className="field-note">
+              All times use your device time zone (
+              {Intl.DateTimeFormat()
+                .resolvedOptions()
+                .timeZone.replaceAll("_", " ")}
+              ). Maximum load 80,000 lb.
             </div>
             <div className="spacing">
               Checkpoints
@@ -617,6 +677,18 @@ function App() {
               )}
             </button>
             {error && <p role="alert">{error}</p>}
+            {suggestion && (
+              <button
+                type="button"
+                className="go"
+                onClick={() => {
+                  D(suggestion);
+                  run(suggestion);
+                }}
+              >
+                Compare at {suggestion} mi
+              </button>
+            )}
             {data && data.trip !== trip && !busy && (
               <p role="alert">Previous trip shown. Compare again to update.</p>
             )}

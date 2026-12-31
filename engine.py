@@ -74,3 +74,38 @@ def recommend(routes):
         return r["exposure"][3], r["exposure"][2], r["average"], r["hours"]
 
     return min(eligible, key=key, default=None)
+
+
+def simplify_display(route, tolerance_m=30):
+    """Douglas-Peucker on projected coordinates, preserving checkpoint indexing."""
+    from bisect import bisect_left
+
+    line = route["line"]
+    x_scale = 111320 * math.cos(math.radians(line[len(line) // 2][0]))
+    xy = [(lon * x_scale, lat * 111320) for lat, lon in line]
+    kept = {0, len(line) - 1}
+    pending = [(0, len(line) - 1)]
+    while pending:
+        lo, hi = pending.pop()
+        x, y = xy[lo]
+        dx, dy = xy[hi][0] - x, xy[hi][1] - y
+        length = dx * dx + dy * dy
+        max_error = tolerance_m**2
+        split = None
+        for i in range(lo + 1, hi):
+            u, v = xy[i][0] - x, xy[i][1] - y
+            t = (u * dx + v * dy) / length if length else 0
+            if t < 0:
+                t = 0
+            if t > 1:
+                t = 1
+            error = (u - t * dx) ** 2 + (v - t * dy) ** 2
+            if error > max_error:
+                max_error, split = error, i
+        if split is not None:
+            kept.add(split)
+            pending.extend([(lo, split), (split, hi)])
+    indices = sorted(kept)
+    for p in route["points"]:
+        p["vertex"] = bisect_left(indices, p["vertex"])
+    route["line"] = [line[i] for i in indices]

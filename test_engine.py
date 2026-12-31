@@ -87,3 +87,19 @@ class EngineTests(unittest.TestCase):
         for i in range(1, len(ordered)):
             self.assertEqual(recommend([ordered[i], ordered[i - 1]]), 1)
         self.assertIsNone(recommend(ordered[-1:]))
+
+    def test_display_geometry_preserves_corner_and_checkpoint_data(self):
+        from engine import simplify_display
+
+        route = dict(
+            line=[[40, 1], [40, 1.1], [40, 1.2], [41, 1.2]],
+            points=[
+                dict(vertex=1, mile=0),
+                dict(vertex=2, mile=10),
+                dict(vertex=3, mile=20),
+            ],
+        )
+        simplify_display(route)
+        self.assertEqual(route["line"], [[40, 1], [40, 1.2], [41, 1.2]])
+        self.assertEqual([p["vertex"] for p in route["points"]], [1, 1, 2])
+        self.assertEqual([p["mile"] for p in route["points"]], [0, 10, 20])
