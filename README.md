@@ -36,7 +36,7 @@ In a second terminal run `npm run dev`. Open the Vite URL. Vite forwards /api to
 
 3. OSRM supplies road geometry and segment distances and durations. If alternatives are scarce, the server tries offset waypoints, rejecting excessive detours and near duplicates. The UI reports shortfalls. Checkpoints include both endpoints. Interpolate within road segments using elapsed driving time.
 4. The server batches up to 35 locations per Open-Meteo request. Use the nearest UTC forecast hour, rounding half hours up. Rain includes showers. The maximum of wind, rain and snow risk sets the checkpoint level after load adjustments. Missing data fails the comparison.
-5. The response includes routes, their exposure in miles by level and a zero-based best index or null. Each checkpoint carries 49 forecast levels. The slider recolors the existing corridor overlay locally. Arrival markers and the recommendation remain fixed.
+5. The response includes routes, their exposure in miles by level and a zero-based best index or null. Each checkpoint carries 49 forecast levels. The slider recolors a cached canvas overlay along the road geometry locally. Risk shading uses the worse of the two endpoints for each segment at the selected forecast hour. Switch to Wind to inspect peak endpoint wind in mph. Where roads overlap, the selected route draws last. Arrival markers and the recommendation remain fixed.
 
 ## Scoring
 
@@ -61,10 +61,19 @@ npx playwright install chromium --only-shell
 node smoke.mjs
 ```
 
-The browser check uses the live site by default, updates screenshots and expects three options for the demo corridor. Set BASE_URL to target a local server. Public service availability can affect this check.
+The browser check uses the live site by default and saves desktop and mobile screenshots. It exercises three real trips and expects three options for each. It independently checks arrival times, checkpoint risk classification and route ranking against the returned weather and mileage.
+
+| Trip | Checkpoint spacing | What to check |
+|---|---|---|
+| Chicago to St. Louis | 25 mi | Switch routes, inspect a checkpoint, then scrub the wind forecast to +48 hours without further API requests. |
+| New York to Boston | 10 mi | Search by city, edit departure and load, then compare at finer spacing. |
+| Denver to Salt Lake City | 50 mi | Check alternative generation through a mountainous corridor and verify the last partial interval. |
+
+The suite also checks the same-city warning, then simulates an upstream failure and an all-blocked response. The Django tests supply known wind changes over time to exercise the full request and scoring flow without depending on today's weather.
+ Set BASE_URL to target a local server. Public service availability can affect this check.
 
 ## Deployment and limits
 
 Vercel serves the Vite build and routes API requests to the Python WSGI handler in api/index.py. Deploy with `npx vercel deploy --prod` after authenticating. Routes cache for 30 minutes and forecasts for 15 minutes per warm process.
 
-This assessment prototype uses OSRM driving routes, OpenStreetMap tiles and Open-Meteo. It does not validate commercial vehicle restrictions, road closures, rest breaks or live traffic. Heat shading interpolates visually around sampled points. It does not measure off-route weather. Depart within four days and finish within the forecast window. Requests allow up to 360 distinct checkpoints. For production use licensed providers with truck profiles, rate limiting and shared caching.
+This assessment prototype uses OSRM driving routes, OpenStreetMap tiles and Open-Meteo. It does not validate commercial vehicle restrictions, road closures, rest breaks or live traffic. The blurred heatmap shows the corridor between sampled points. It does not measure off-route weather. Depart within four days and finish within the forecast window. Requests allow up to 360 distinct checkpoints. For production use licensed providers with truck profiles, rate limiting and shared caching.

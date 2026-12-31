@@ -45,7 +45,9 @@ def sample(route, spacing, start):
 
         lng, lat = [interp(a, b) for a, b in zip(line[i - 1], line[i])]
         eta = start + timedelta(seconds=interp(ts[i - 1], ts[i]))
-        points.append(dict(lat=lat, lng=lng, mile=d / MILE, eta=eta.isoformat()))
+        points.append(
+            dict(lat=lat, lng=lng, mile=d / MILE, eta=eta.isoformat(), vertex=i)
+        )
     return dict(
         line=[[y, x] for x, y in line],
         points=points,

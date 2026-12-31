@@ -21,12 +21,14 @@ type Point = {
   lat: number;
   lng: number;
   mile: number;
+  vertex: number;
   eta: string;
   wind: number;
   rain: number;
   snow: number;
   risk: number;
   heat: number[];
+  winds: number[];
 };
 type Route = {
   line: L.LatLngTuple[];
@@ -60,6 +62,45 @@ const duration = (hours: number) =>
   "h " +
   (Math.round(hours * 60) % 60) +
   "m";
+function reason(routes: Route[], best: Route) {
+  const other = routes.filter((r) => r !== best && !r.exposure[4]);
+  if (!other.length)
+    return routes.length === 1
+      ? "Only one route was available."
+      : "Every other route has a No Travel checkpoint.";
+  const metrics: [(r: Route) => number, string][] = [
+    [(r) => r.exposure[3], "severe miles"],
+    [(r) => r.exposure[2], "high-risk miles"],
+    [(r) => r.average, "average risk"],
+    [(r) => r.hours, "travel time"],
+  ];
+  let tied = other;
+  for (const [metric, label] of metrics) {
+    const next = tied.filter((r) => metric(r) === metric(best));
+    if (!next.length) {
+      const runner = Math.min(...tied.map(metric));
+      if (label === "travel time")
+        return (
+          "Risk scores tie. This route takes " +
+          duration(best.hours) +
+          " versus " +
+          duration(runner) +
+          " for the next fastest eligible route."
+        );
+      return (
+        "Lowest " +
+        label +
+        " among remaining routes (" +
+        metric(best).toFixed(2) +
+        " vs " +
+        runner.toFixed(2) +
+        ")."
+      );
+    }
+    tied = next;
+  }
+  return "The top options tie on exposure, average risk and time.";
+}
 function Search({
   label,
   value,
@@ -69,10 +110,13 @@ function Search({
   value: Place;
   set: (p: Place) => void;
 }) {
+  const [open, show] = useState(false),
+    [index, highlight] = useState(0);
   const [items, list] = useState<Place[]>([]),
     [msg, status] = useState("");
   useEffect(() => {
     list([]);
+    highlight(0);
     status("");
     if (Number.isFinite(value.lat) || value.name.trim().length < 2) return;
     const abort = new AbortController();
@@ -97,21 +141,58 @@ function Search({
     };
   }, [value]);
   return (
-    <div className="search">
+    <div
+      className="search"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) show(false);
+      }}
+    >
       <label>
         {label}
         <input
           required
           value={value.name}
-          onFocus={(e) => e.target.select()}
-          onChange={(e) => set({ lat: NaN, lng: NaN, name: e.target.value })}
+          autoComplete="off"
+          onFocus={(e) => {
+            e.target.select();
+            show(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") show(false);
+            if (!items.length || !open) return;
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              highlight(
+                (index + (e.key === "ArrowDown" ? 1 : -1) + items.length) %
+                  items.length,
+              );
+            }
+            if (e.key === "Enter") {
+              e.preventDefault();
+              set(items[index]);
+              show(false);
+            }
+          }}
+          onChange={(e) => {
+            show(true);
+            set({ lat: NaN, lng: NaN, name: e.target.value });
+          }}
         />
       </label>
-      {(items.length > 0 || msg) && (
+      {open && (items.length > 0 || msg) && (
         <div className="choices">
           {msg}
           {items.map((p, i) => (
-            <button key={i} type="button" onClick={() => set(p)}>
+            <button
+              key={i}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              className={index === i ? "highlight" : ""}
+              onClick={() => {
+                set(p);
+                show(false);
+              }}
+            >
               {p.name}
             </button>
           ))}
@@ -131,31 +212,36 @@ function MapView({
 }) {
   const el = useRef<HTMLDivElement>(null),
     map = useRef<L.Map | null>(null);
+  const [wind, setWind] = useState(false);
   const [heat, toggle] = useState(false),
     [hour, slide] = useState(0);
   function fit() {
     if (data)
       map.current?.fitBounds(
         L.latLngBounds(data.routes.flatMap((r) => r.line)),
-        { paddingTopLeft: [42, 80], paddingBottomRight: [42, 160] },
+        {
+          animate: false,
+          paddingTopLeft: [36, 100],
+          paddingBottomRight: [36, heat ? (wind ? 275 : 245) : 145],
+        },
       );
   }
   useEffect(() => {
     const m = L.map(el.current!, {
       zoomControl: false,
+      zoomSnap: 0.25,
       preferCanvas: true,
     }).setView([40.2, -89], 7);
     map.current = m;
+    m.createPane("forecast").classList.add("corridor");
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       attribution:
         '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
       maxZoom: 19,
     }).addTo(m);
     L.control.zoom({ position: "topright" }).addTo(m);
-    const ro = new ResizeObserver(() => m.invalidateSize());
-    ro.observe(el.current!);
+
     return () => {
-      ro.disconnect();
       m.remove();
     };
   }, []);
@@ -164,29 +250,47 @@ function MapView({
     slide(0);
   }, [data]);
   useEffect(() => {
+    const observer = new ResizeObserver(() => {
+      map.current?.invalidateSize({ animate: false });
+      fit();
+    });
+    observer.observe(el.current!);
+    fit();
+    return () => observer.disconnect();
+  }, [heat, data, wind]);
+  useEffect(() => {
     if (!data) return;
     const m = map.current!,
       g = L.layerGroup().addTo(m);
     const active = data.routes[selected];
+    const ink = ["#2455dc", "#7954b3", "#166d78"];
     data.routes.forEach((r, i) => {
       if (i === selected) return;
-      L.polyline(r.line, { color: "#63748b", weight: 5, opacity: 0.77 })
+      L.polyline(r.line, {
+        color: ink[i],
+        weight: 5,
+        opacity: 0.82,
+        dashArray: "9 5",
+      })
         .on("click", () => select(i))
         .bindTooltip("Route " + (i + 1))
         .addTo(g);
     });
     L.polyline(active.line, { color: "white", weight: 9 }).addTo(g);
-    L.polyline(active.line, { color: "#2455dc", weight: 5 }).addTo(g);
+    L.polyline(active.line, { color: ink[selected], weight: 5 }).addTo(g);
     active.points.forEach((p, i) => {
       L.circleMarker([p.lat, p.lng], {
         radius: 6,
+        bubblingMouseEvents: false,
         weight: 2,
         color: "white",
         fillColor: colors[p.risk],
         fillOpacity: 1,
       })
         .bindPopup(
-          "<b>Mile " +
+          "<b>Route " +
+            (selected + 1) +
+            " · Mile " +
             p.mile.toFixed(1) +
             " · " +
             names[p.risk] +
@@ -199,6 +303,10 @@ function MapView({
             " in/hr<br>Snow " +
             p.snow.toFixed(3) +
             " in/hr",
+          {
+            autoPanPaddingBottomRight: L.point(20, heat ? 220 : 130),
+            autoPanPaddingTopLeft: L.point(20, 70),
+          },
         )
         .addTo(g);
       if (!i || i === active.points.length - 1)
@@ -215,30 +323,49 @@ function MapView({
     return () => {
       g.remove();
     };
-  }, [selected, data]);
-  const blobs = useRef<{ element: HTMLElement; values: number[] }[]>([]);
+  }, [selected, data, heat]);
+  const bands = useRef<{ path: L.Polyline; a: Point; b: Point }[]>([]);
   useEffect(() => {
     if (!heat || !data) return;
     const m = map.current!,
       layer = L.layerGroup().addTo(m);
-    for (const p of data.routes.flatMap((r) => r.points)) {
-      const marker = L.marker([p.lat, p.lng], {
-        interactive: false,
-        keyboard: false,
-        pane: "overlayPane",
-        icon: L.divIcon({ className: "forecast-blob", iconSize: [115, 115] }),
-      }).addTo(layer);
-      blobs.current.push({ element: marker.getElement()!, values: p.heat });
+    for (const route of [
+      ...data.routes.filter((_, i) => i !== selected),
+      data.routes[selected],
+    ]) {
+      for (let i = 1; i < route.points.length; i++) {
+        const a = route.points[i - 1],
+          b = route.points[i];
+        const path = L.polyline(
+          [
+            [a.lat, a.lng],
+            ...route.line.slice(a.vertex, b.vertex),
+            [b.lat, b.lng],
+          ],
+          {
+            pane: "forecast",
+            weight: 42,
+            opacity: 1,
+            interactive: false,
+          },
+        ).addTo(layer);
+        bands.current.push({ path, a, b });
+      }
     }
     return () => {
       layer.remove();
-      blobs.current = [];
+      bands.current = [];
     };
-  }, [data, heat]);
+  }, [heat, data, selected]);
   useEffect(() => {
-    for (const { element, values } of blobs.current)
-      element.style.color = colors[values[hour]];
-  }, [heat, hour, data]);
+    for (const { path, a, b } of bands.current) {
+      const peak = Math.max(a.winds[hour], b.winds[hour]);
+      const color = wind
+        ? "hsl(" + Math.max(0, 210 - peak * 6) + " 95% 45%)"
+        : colors[Math.max(a.heat[hour], b.heat[hour])];
+      if (path.options.color !== color) path.setStyle({ color });
+    }
+  }, [heat, data, hour, wind, selected]);
   return (
     <section className="map">
       <div ref={el} className="absolute inset-0" />
@@ -256,6 +383,28 @@ function MapView({
         </button>
       </div>
       <div className="legend">
+        {data && (
+          <div className="route-tabs">
+            {data.routes.map((r, i) => (
+              <button
+                key={i}
+                aria-pressed={selected === i}
+                onClick={() => select(i)}
+              >
+                <b>
+                  <i
+                    style={{ background: ["#2455dc", "#7954b3", "#166d78"][i] }}
+                  />
+                  Route {i + 1}
+                  {data.best === i ? " ★" : ""}
+                </b>
+                <span>
+                  {duration(r.hours)} · {Math.round(r.miles)} mi
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
         {data && heat && (
           <>
             <div className="flex justify-between">
@@ -275,7 +424,28 @@ function MapView({
               <span>+24h</span>
               <span>+48h</span>
             </div>
-            <p>Shading shows forecast risk. Dots show risk at arrival.</p>
+            <div className="layer-switch">
+              <button aria-pressed={!wind} onClick={() => setWind(false)}>
+                Risk
+              </button>
+              <button aria-pressed={wind} onClick={() => setWind(true)}>
+                Wind
+              </button>
+              <span>
+                {wind
+                  ? "Peak wind " +
+                    Math.max(
+                      ...data.routes[selected].points.map((p) => p.winds[hour]),
+                    ) +
+                    " mph"
+                  : "Dots show arrival risk"}
+              </span>
+            </div>
+            {wind && (
+              <div className="windscale">
+                0 mph <span>35+ mph</span>
+              </div>
+            )}
           </>
         )}
         <div className="flex flex-wrap justify-between gap-2">
@@ -307,7 +477,15 @@ function App() {
     load,
     spacing,
   });
+  useEffect(() => {
+    warn("");
+  }, [trip]);
   async function run() {
+    if (busy) return;
+    if (a.lat === b.lat && a.lng === b.lng) {
+      warn("Choose different cities for origin and destination.");
+      return;
+    }
     if (!Number.isFinite(a.lat + b.lat)) {
       warn("Select each city from the search results.");
       return;
@@ -332,6 +510,8 @@ function App() {
       select(x.best ?? 0);
       set({ ...x, start, trip });
     } catch (e) {
+      set(undefined);
+      select(0);
       warn(
         e instanceof Error && !(e instanceof SyntaxError)
           ? e.message
@@ -385,7 +565,12 @@ function App() {
             </div>
             <div className="grid grid-cols-[1.65fr_1fr] gap-3">
               <label>
-                Departure · local time
+                Departure ·{" "}
+                {Intl.DateTimeFormat()
+                  .resolvedOptions()
+                  .timeZone.split("/")
+                  .pop()
+                  ?.replaceAll("_", " ")}
                 <input
                   type="datetime-local"
                   required
@@ -432,6 +617,9 @@ function App() {
               )}
             </button>
             {error && <p role="alert">{error}</p>}
+            {data && data.trip !== trip && !busy && (
+              <p role="alert">Previous trip shown. Compare again to update.</p>
+            )}
           </form>
           <article>
             {data ? (
@@ -439,11 +627,6 @@ function App() {
                 <h2>
                   Route options <span>{data.routes.length}</span>
                 </h2>
-                {data.trip !== trip && (
-                  <p role="alert">
-                    Showing previous trip. Compare again to update.
-                  </p>
-                )}
                 {data.routes.length < 3 && (
                   <p>
                     Only {data.routes.length} distinct road option(s) available.
@@ -513,14 +696,30 @@ function App() {
                   </button>
                 ))}
                 {best && (
-                  <p>
+                  <p className="why">
                     <b>Why Route {data.best! + 1}?</b>{" "}
-                    {best.exposure[3].toFixed(1)} severe miles and{" "}
-                    {best.exposure[2].toFixed(1)} high miles. We exclude No
-                    Travel, then minimize severe miles, high miles, average risk
-                    and travel time in that order.
+                    {reason(data.routes, best)}
                   </p>
                 )}
+                <details key={selected}>
+                  <summary>
+                    Route {selected + 1} · {data.routes[selected].points.length}{" "}
+                    checkpoints
+                  </summary>
+                  {data.routes[selected].points.map((p) => (
+                    <div className="checkpoint" key={p.mile}>
+                      <b>
+                        <i style={{ background: colors[p.risk] }} />
+                        {names[p.risk]} · Mile {p.mile.toFixed(1)}
+                      </b>
+                      <span>{dateLabel(p.eta)}</span>
+                      <div>
+                        Wind {p.wind} mph · Rain {p.rain.toFixed(3)} · Snow{" "}
+                        {p.snow.toFixed(3)} in/hr
+                      </div>
+                    </div>
+                  ))}
+                </details>
               </>
             ) : (
               <p>

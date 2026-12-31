@@ -82,9 +82,9 @@ def roads(a, b):
 
     routes = []
     seen = []
-    for offset in [0, 0.14, -0.14, 0.25]:
+    for offset in [None, 0, 0.14, -0.14, 0.25, -0.25]:
         stops = [coord(a), coord(b)]
-        if offset:
+        if offset is not None:
             x, y = b["lng"] - a["lng"], b["lat"] - a["lat"]
             stops.insert(
                 1,
@@ -96,7 +96,7 @@ def roads(a, b):
                 geometries="geojson",
                 overview="full",
                 annotations="distance,duration",
-                alternatives="false" if offset else "3",
+                alternatives="false" if offset is not None else "3",
             )
         except requests.RequestException:
             if not routes:
@@ -148,7 +148,7 @@ def forecasts(coords, start, end):
         ):
             h = item["hourly"]
             values[c] = {
-                t: (w, r + s, n)
+                t: (w, round(r + s, 6), n)
                 for t, w, r, s, n in zip(
                     h["time"],
                     h["wind_speed_10m"],
@@ -165,6 +165,8 @@ def plan(origin, destination, departure, spacing, load):
     now = datetime.now(timezone.utc)
     if not now - timedelta(minutes=30) <= departure <= now + timedelta(days=4):
         raise ValueError("Choose a departure within the next four days.")
+    if origin == destination:
+        raise ValueError("Choose different cities for origin and destination.")
     routes = [sample(r, spacing, departure) for r in roads(origin, destination)]
     duration = max(48, max(r["hours"] for r in routes))
     end = departure + timedelta(hours=duration + 1)
@@ -188,6 +190,7 @@ def plan(origin, destination, departure, spacing, load):
     def hour(dt):
         return (dt + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:00")
 
+    timeline = [hour(departure + timedelta(hours=i)) for i in range(49)]
     for r in routes:
         for p in r["points"]:
             series = weather[coord(p)]
@@ -197,13 +200,15 @@ def plan(origin, destination, departure, spacing, load):
                 rain=current[1],
                 snow=current[2],
                 risk=risk(*current, load),
-                heat=[
-                    risk(*series[hour(departure + timedelta(hours=i))], load)
-                    for i in range(49)
-                ],
+                heat=[risk(*series[t], load) for t in timeline],
+                winds=[series[t][0] for t in timeline],
             )
         summarize(r)
-        r["line"] = r["line"][: -1 : max(1, len(r["line"]) // 2000)] + r["line"][-1:]
+        stride = max(1, len(r["line"]) // 2000)
+        for p in r["points"]:
+            # First retained road vertex at or after this interpolated checkpoint.
+            p["vertex"] = (p["vertex"] + stride - 1) // stride
+        r["line"] = r["line"][:-1:stride] + r["line"][-1:]
     return dict(routes=routes, best=recommend(routes))
 
 
@@ -216,9 +221,14 @@ def analyze(request):
         )
     try:
         return Response(plan(**trip.validated_data))
+    except requests.RequestException:
+        return Response(
+            {"error": "A route or forecast provider did not respond. Please retry."},
+            status=502,
+        )
     except ValueError as e:
         return Response({"error": str(e)}, status=400)
-    except (requests.RequestException, KeyError, TypeError):
+    except (KeyError, TypeError):
         return Response(
             {"error": "Routing or forecast data is unavailable. Please retry."},
             status=502,
